@@ -1,15 +1,16 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { SimulatorMethodology, SimulatorParameterGuide } from "@/components/simulator-methodology";
+import { SimulatorMethodology, SimulatorNoiseProcess, SimulatorNoiseReferences, SimulatorParameterGuide } from "@/components/simulator-methodology";
 import type { SimulatorMethodId } from "@/lib/simulator-methodology";
-import { EPA_OUTDOOR_LDN_DBA, NO2_1H_UG_PER_M3 } from "@/lib/impact";
+import { NO2_1H_UG_PER_M3 } from "@/lib/impact";
 import {
   applyDataCenterProfile,
   applyCoolingSystem,
   DEFAULT_SIMULATOR_INPUT,
   PA_RESIDENTIAL_CENTS_PER_KWH,
-  // PWSA_DOLLARS_PER_THOUSAND_GALLONS, // Restore with the water-price result.
+  WHO_OUTDOOR_ANNOYANCE_DBA,
+  PWSA_DOLLARS_PER_THOUSAND_GALLONS,
   simulateDataCenter,
   type CoolingChoice,
   type SimulatorImpact,
@@ -23,7 +24,6 @@ function centsPerKwh(value: number): string {
   return `${value.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 })}¢ / kWh`;
 }
 
-/* Retained for restoring the water-price result.
 function dollarsPerThousandGallons(value: number): string {
   const dollars = value.toLocaleString("en-US", {
     style: "currency",
@@ -33,7 +33,6 @@ function dollarsPerThousandGallons(value: number): string {
   });
   return `${dollars} / 1,000 gal`;
 }
-*/
 
 export function SimulatorPanel() {
   const [draft, setDraft] = useState<SimulatorInput>(DEFAULT_SIMULATOR_INPUT);
@@ -63,7 +62,7 @@ export function SimulatorPanel() {
         <header>
           <h2 className="text-xl font-medium text-foreground">Data center simulator</h2>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            Set the building, then run one estimate. Each impact includes its calculation and specific references.
+            Set the design inputs, then click Run estimate to display every impact, calculation, and reference.
           </p>
         </header>
         <div className="flex flex-wrap gap-2" role="group" aria-label="Data center categories">
@@ -120,7 +119,7 @@ export function SimulatorPanel() {
               value={draft.facilityMegawatts}
               min={0.5}
               max={500}
-              step={0.5}
+              step="any"
               suffix="MW"
               onChange={(facilityMegawatts) => update({ facilityMegawatts })}
             />
@@ -135,7 +134,7 @@ export function SimulatorPanel() {
               value={draft.pue}
               min={1}
               max={3}
-              step={0.01}
+              step="any"
               onChange={(pue) => update({ pue })}
             />
           </Field>
@@ -201,16 +200,6 @@ export function SimulatorPanel() {
               onChange={(hoursPerYear) => update({ hoursPerYear })}
             />
           </Field>
-          <Field label="Night operation" component="Operating schedule">
-            <label className="flex items-center gap-2 text-sm text-foreground">
-              <input
-                type="checkbox"
-                checked={draft.runsAllNight}
-                onChange={(event) => update({ runsAllNight: event.target.checked })}
-              />
-              The cooling plant runs through the night
-            </label>
-          </Field>
           <Field
             label="Distance to the nearest residential area"
             component="Setback"
@@ -227,12 +216,12 @@ export function SimulatorPanel() {
             />
           </Field>
           <Field
-            label="Cooling-tower cells"
+            label="Tower-cell count"
             component="Cooling towers"
-            hint="Counted as the cooling towers that make the noise."
+            hint="Number of operating cooling-tower cells used to calculate noise at homes. Enter 0 if the design has no cooling towers."
           >
             <NumberControl
-              label="Cooling cells"
+              label="Tower-cell count"
               value={draft.coolingCells}
               min={0}
               max={400}
@@ -270,16 +259,37 @@ export function SimulatorPanel() {
         </form>
         <section id="simulator-results" className="space-y-3" aria-live="polite">
           {resultsOutdated ? <p className="border border-primary px-3 py-2 text-sm leading-6 text-foreground" role="status">Inputs changed. Run estimate to update the results below.</p> : null}
-          {impact === null ? (
-            <p className="text-sm leading-6 text-muted-foreground">
-              Run an estimate to see each impact, its formula, the values used, source pages, and modeling assumptions.
-            </p>
-          ) : (
-            <Results impact={impact} />
-          )}
+          {impact !== null ? <Results impact={impact} /> : null}
         </section>
       </div>
     </div>
+  );
+}
+
+function NoiseResult({ impact }: { impact: SimulatorImpact }) {
+  const level = impact.noiseLeqDba;
+  return (
+    <section className="border border-border px-3 py-3" aria-label="Noise level">
+      <h3 className="text-base font-semibold text-foreground">Noise level</h3>
+      <div className="mt-2 grid grid-cols-2 gap-3">
+        <div>
+          <p className="text-sm text-muted-foreground">Result at homes</p>
+          <output aria-label="Noise level result" className="mt-1 block text-base leading-6 text-foreground">{level === null ? "No operating tower cells" : `${level.toFixed(1)} dBA`}</output>
+        </div>
+        <div>
+          <p className="text-sm text-muted-foreground">Disturbing noise reference</p>
+          <p className="mt-1 text-base leading-6 text-foreground">{WHO_OUTDOOR_ANNOYANCE_DBA} dBA</p>
+          <p className="text-sm text-muted-foreground">WHO outdoor serious-annoyance guideline</p>
+        </div>
+      </div>
+      {level !== null ? <p className="mt-2 text-sm text-foreground">{Math.abs(level - WHO_OUTDOOR_ANNOYANCE_DBA).toFixed(1)} dB {level >= WHO_OUTDOOR_ANNOYANCE_DBA ? "above" : "below"} the reference.</p> : null}
+      <p className="mt-2 text-sm leading-6 text-muted-foreground">dBA means A-weighted decibels. This estimates tower noise while operating. The WHO reference is a 16-hour daytime/evening average; comparison assumes steady operation over that period. It is not a local legal limit or a guarantee of no disturbance below it.</p>
+      <details className="mt-3 border-t border-border pt-2">
+        <summary className="cursor-pointer text-sm text-primary" aria-label="Noise level calculation">Calculation process</summary>
+        <SimulatorNoiseProcess impact={impact} />
+      </details>
+      <SimulatorNoiseReferences />
+    </section>
   );
 }
 
@@ -291,7 +301,8 @@ function Results({ impact }: { impact: SimulatorImpact }) {
       <p className="text-sm leading-6 text-muted-foreground">These results use the inputs from your last run. Expand a result to trace its calculation. Price increments are illustrative app assumptions; references supply their baseline data.</p>
       <Metric
         title="Electricity and IT load"
-        value={`${impact.itMegawatts.toLocaleString("en-US", { maximumFractionDigits: 2 })} MW IT`}
+        resultLabel="IT Energy"
+        value={`${(impact.itEnergyKwh / 1000).toLocaleString("en-US", { maximumFractionDigits: 1 })} MWh/year`}
         decision={`${(c.facilityMegawatts * c.hoursPerYear).toLocaleString("en-US")} MWh/year`}
         referenceLabel="Facility energy"
         note={`${impact.averageMegawatts.toLocaleString("en-US", { maximumFractionDigits: 2 })} MW annual-average facility load. Infrastructure uses ${(impact.infrastructureEnergyKwh / 1000).toLocaleString("en-US", { maximumFractionDigits: 0 })} MWh/year (${(impact.infrastructureShare * 100).toFixed(1)}% of total), already including UPS and cooling overhead.`}
@@ -300,7 +311,7 @@ function Results({ impact }: { impact: SimulatorImpact }) {
       />
       <Metric
         title="Direct on-site water consumption"
-        value={`${impact.gallonsPerDay.toLocaleString("en-US", { maximumFractionDigits: 0 })} US gal/day`}
+        value={`${(impact.directWaterLitersPerYear / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 })} million L/yr`}
         decision={`${c.siteWueLPerKwh.toFixed(2)} L / IT kWh`}
         referenceLabel="Site WUE used"
         note={`${(impact.directWaterLitersPerYear / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 })} million liters/year. ${impact.coolingLabel}`}
@@ -309,7 +320,7 @@ function Results({ impact }: { impact: SimulatorImpact }) {
       />
       <Metric
         title="Direct + electricity-associated water"
-        value={`${(impact.totalWaterLitersPerYear / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 })} million L/year`}
+        value={`${(impact.totalWaterLitersPerYear / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 })} million L/yr`}
         decision={`${GRID_WATER_L_PER_FACILITY_KWH.toFixed(2)} L / facility kWh`}
         referenceLabel="2023 U.S. data-center grid proxy"
         note={`${(impact.directWaterLitersPerYear / 1_000_000).toFixed(2)} million L direct + ${(impact.indirectWaterLitersPerYear / 1_000_000).toFixed(2)} million L off-site. The grid proxy is not a local utility measurement.`}
@@ -317,19 +328,7 @@ function Results({ impact }: { impact: SimulatorImpact }) {
         impact={impact}
       />
       <p className="text-sm leading-6 text-muted-foreground">{impact.areaNote}</p>
-      <Metric
-        title="Cooling-tower noise at homes"
-        value={impact.noiseLeqDba === null ? "No tower-noise estimate" : `${impact.noiseLeqDba.toFixed(1)} dBA Leq`}
-        decision={`${EPA_OUTDOOR_LDN_DBA} dBA Ldn`}
-        referenceLabel="EPA guidance"
-        note={impact.noiseLeqDba === null
-          ? "Zero cooling-tower cells. Other equipment noise is not estimated."
-          : c.runsAllNight
-            ? `Continuous-operation scenario: ${impact.noiseLdnDba?.toFixed(1)} dBA Ldn. The 55 dBA reference is health guidance, not a local legal limit.`
-            : "Night operation is off: this is operating Leq, not a 24-hour Ldn. A comparison with the Ldn guidance is not calculated."}
-        method="noise"
-        impact={impact}
-      />
+      <NoiseResult impact={impact} />
       <Metric
         title="Diesel exhaust screen"
         value={`${impact.no2Micrograms.toLocaleString("en-US", { maximumFractionDigits: 1 })} µg/m³ NO₂`}
@@ -348,17 +347,15 @@ function Results({ impact }: { impact: SimulatorImpact }) {
         method="electricityPrice"
         impact={impact}
       />
-      {/* Water-price estimate temporarily disabled; retain for restoration.
       <Metric
-        title="Illustrative water and sewer price increment"
+        title="Estimated water bill increase"
         value={`+${dollarsPerThousandGallons(impact.waterDollarsPerThousandGallons)}`}
         decision={`$${PWSA_DOLLARS_PER_THOUSAND_GALLONS.toFixed(2)} / 1,000 gal`}
-        referenceLabel="Selected residential charges, 2026"
-        note={impact.waterAssumption}
+        referenceLabel="Residential usage-rate baseline, 2026"
+        note={`Illustrative increase in selected water and sewer usage rates (${(impact.waterShare * 100).toFixed(3)}%). Monthly bill impact depends on usage above the minimum. ${impact.waterAssumption}`}
         method="waterPrice"
         impact={impact}
       />
-      */}
     </>
   );
 }
@@ -399,7 +396,7 @@ function NumberControl({
   value: number;
   min: number;
   max: number;
-  step: number;
+  step: number | "any";
   suffix?: string;
   onChange: (value: number) => void;
 }) {
@@ -422,6 +419,7 @@ function NumberControl({
 
 function Metric({
   title,
+  resultLabel = "Result",
   value,
   decision,
   referenceLabel,
@@ -430,6 +428,7 @@ function Metric({
   impact,
 }: {
   title: string;
+  resultLabel?: string;
   value: string;
   decision: string;
   referenceLabel: string;
@@ -442,7 +441,7 @@ function Metric({
       <h3 className="text-base font-semibold text-foreground">{title}</h3>
       <div className="mt-2 grid grid-cols-2 gap-3">
         <div>
-          <p className="text-sm text-muted-foreground">Result</p>
+          <p className="text-sm text-muted-foreground">{resultLabel}</p>
           <p className="mt-1 text-base leading-6 text-foreground">{value}</p>
         </div>
         <div>

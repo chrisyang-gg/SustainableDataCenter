@@ -1,6 +1,5 @@
 import {
   backupPlume,
-  continuousLdn,
   HOURS_PER_YEAR,
   LITERS_PER_GALLON,
   outdoorLevelDba,
@@ -23,6 +22,9 @@ export type { CoolingChoice, DataCenterProfileId } from "@/lib/lbnl-simulator";
 
 /** EIA Electric Power Annual, Pennsylvania residential price, 2025. */
 export const PA_RESIDENTIAL_CENTS_PER_KWH = 19.29;
+
+/** WHO community-noise guideline: outdoor serious annoyance, LAeq over 16 daytime/evening hours. */
+export const WHO_OUTDOOR_ANNOYANCE_DBA = 55;
 
 /**
  * Duquesne Light 2025 summer forecasted peak, from the company's summer
@@ -73,8 +75,9 @@ export type SimulatorImpact = {
   areaAcres: number;
   coolingLabel: string;
   gallonsPerDay: number;
+  /** Operating tower noise at homes, without a night penalty; null means no tower source. */
   noiseLeqDba: number | null;
-  noiseLdnDba: number | null;
+  noiseLdnDba: null;
   no2Micrograms: number;
   pm10Micrograms: number;
   plumeMeters: number;
@@ -90,7 +93,6 @@ export type SimulatorImpact = {
   electricityAssumption: string;
   waterAssumption: string;
   areaNote: string;
-  noiseNote: string;
   homesMeters: number;
   coolingCells: number;
 };
@@ -167,16 +169,6 @@ export function simulateDataCenter(input: SimulatorInput): SimulatorImpact {
   const gallonsPerDay = directWaterLitersPerYear / LITERS_PER_GALLON / 365;
   const profile = DATA_CENTER_PROFILES[config.profile];
   const receiver = Math.max(config.homesMeters, RECEIVER_FLOOR_METERS);
-  const noiseLeqDba =
-    config.coolingCells < 1
-      ? null
-      : outdoorLevelDba(soundPowerDba(config.coolingCells), receiver);
-  const noiseLdnDba =
-    noiseLeqDba === null ? null : config.runsAllNight ? continuousLdn(noiseLeqDba) : noiseLeqDba;
-  const noiseNote =
-    noiseLeqDba === null
-      ? "No cooling towers, so tower noise is not calculated."
-      : "The noise level at the nearest residential area. ISO 9613-2: level = source − (20 log10(distance) + 11) − 0.002 × distance.";
   const backupMw = config.facilityMegawatts * config.backupFraction;
   const plume = backupPlume(backupMw, receiver, config.releaseMeters);
   const averageMegawatts = config.facilityMegawatts * (config.hoursPerYear / HOURS_PER_YEAR);
@@ -201,8 +193,8 @@ export function simulateDataCenter(input: SimulatorInput): SimulatorImpact {
     areaAcres: config.areaAcres,
     coolingLabel: coolingLabel(config),
     gallonsPerDay,
-    noiseLeqDba,
-    noiseLdnDba,
+    noiseLeqDba: config.coolingCells > 0 ? outdoorLevelDba(soundPowerDba(config.coolingCells), receiver) : null,
+    noiseLdnDba: null,
     no2Micrograms: plume.no2Micrograms,
     pm10Micrograms: plume.pm10Micrograms,
     plumeMeters: plume.plumeMeters,
@@ -218,7 +210,6 @@ export function simulateDataCenter(input: SimulatorInput): SimulatorImpact {
     waterAssumption:
       "Illustrative increment: annual-average cooling water ÷ Pittsburgh Water's average daily production × selected residential volumetric charges. The proportional price response is an app assumption, not a utility forecast.",
     areaNote: "Site area is the acreage entered for the yard and is not used in the other results.",
-    noiseNote,
     homesMeters: config.homesMeters,
     coolingCells: config.coolingCells,
   };

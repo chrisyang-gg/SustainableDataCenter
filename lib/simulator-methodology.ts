@@ -1,7 +1,5 @@
 import {
-  ATMOSPHERE_DB_PER_METER,
   BSFC_BTU_PER_HP_HR,
-  CELL_SOUND_POWER_DBA,
   GENERATOR_EXIT_MPS,
   GENERATOR_MW,
   GENERATOR_STACK_DIAMETER_METERS,
@@ -44,17 +42,22 @@ const sources = {
   iso: {
     title: "ISO 9613-2:1996, outdoor sound attenuation",
     href: "https://www.iso.org/standard/20649.html",
-    locator: "Section 7.1, geometrical divergence, equation (7). The 1996 edition has been superseded by ISO 9613-2:2024; the linked abstract does not provide the full equations.",
+    locator: "Section 6, equations (3)–(4), printed pp. 3–4 (source level and losses); §7.1, equation (7), p. 4 (spreading); §7.2, equation (8), p. 5 (air absorption). Equation numbering follows the 1996 edition, superseded by ISO 9613-2:2024.",
   },
   tower: {
     title: "B. Laing Associates (October 27, 2023), Data Center Noise Study, East Whiteland Township",
     href: "https://cms2.revize.com/revize/eastwhitelandtownshippa/Documents/Government/Departments/Planning%20And%20Development/Land%20Developments%20Applications/2023%20Subdivision/10%20%20Data%20Center%20Noise%20study%2010-27-23.pdf",
     locator: "Section 3.3.1, printed p. 16: full-speed Evapco tower sound power and the example combining ten towers.",
   },
-  noise: {
-    title: "U.S. EPA (1974), environmental noise levels",
-    href: "https://nepis.epa.gov/Exe/ZyPURL.cgi?Dockey=2000L3LN.TXT",
-    locator: "EPA 550/9-74-004, Table 1 (outdoor residential guidance); Appendix A, §III, equation A-15 (15/9-hour weighting).",
+  soundAddition: {
+    title: "AIHA, Total Sound Pressure Level of Identical Sources",
+    href: "https://www.aiha.org/ih-calculator-app/calcs/total-sound-pressure-level-of-indentical-sources.html",
+    locator: "Formula: one source level + 10 log₁₀(N) for identical sources. The same logarithmic energy-addition principle combines independent sound powers.",
+  },
+  whoNoise: {
+    title: "WHO (1999), Guidelines for Community Noise",
+    href: "https://www.who.int/publications-detail-redirect/a68672",
+    locator: "Executive summary, Table 1: outdoor living areas, 55 dBA LAeq over 16 daytime/evening hours for serious annoyance; 50 dBA for moderate annoyance. Also reproduced in WHO, Transport, Environment and Health, Table 1, printed p. 12. The comparison assumes steady operation, omits background sound, and is not a local legal limit.",
   },
   ap42: {
     title: "U.S. EPA (April 2025), AP-42 section 3.4, stationary diesel engines",
@@ -100,6 +103,9 @@ const sources = {
 } as const;
 
 export type SimulatorSource = (typeof sources)[keyof typeof sources];
+
+/** Sources for the unweighted operating-noise explanation. */
+export const SIMULATOR_NOISE_REFERENCES = [sources.tower, sources.soundAddition, sources.iso, sources.whoNoise] as const;
 type Reference = { source: SimulatorSource; supports: string };
 type Method = {
   label: string;
@@ -116,6 +122,7 @@ export const SIMULATOR_METHODS = {
     formulas: [
       "IT load (MW) = P / PUE",
       "Facility energy (MWh/year) = P × h",
+      "IT energy (MWh/year) = (P / PUE) × h",
       "Infrastructure energy = facility energy − IT energy; infrastructure fraction = 1 − 1/PUE",
       `Average facility load (MW) = P × h / ${HOURS_PER_YEAR}`,
     ],
@@ -167,27 +174,6 @@ export const SIMULATOR_METHODS = {
       { source: sources.lbnlWater, supports: "The 4.52 L/facility-kWh proxy and national direct/indirect consumption context." },
     ],
   },
-  noise: {
-    label: "Cooling-tower noise",
-    inputs: "Tower-cell count N, distance to homes d (m), and night-operation checkbox.",
-    formulas: [
-      `Receiver distance r = max(d, ${RECEIVER_FLOOR_METERS} m)`,
-      `Combined sound power Lw = ${CELL_SOUND_POWER_DBA} + 10 × log10(N)`,
-      `Operating sound level Leq (dBA) = Lw − [20 × log10(r) + 11] − ${ATMOSPHERE_DB_PER_METER} × r`,
-      "If running all night: Ldn = Leq + 10 × log10(15/24 + (9/24) × 10) ≈ Leq + 6.4 dB",
-    ],
-    assumptions: [
-      "Cells are identical, at full speed, and treated as one source at the entered distance. No towers returns no tower-noise estimate; other equipment may still make noise.",
-      "The fixed 0.002 dB/m atmospheric loss and 15 m distance floor are app assumptions. No frequency-band/weather calculation, terrain, barriers, ground effects, or existing background noise is included. This is a simplified ISO-based calculation, not a full ISO assessment.",
-      "The night option assumes the same level for 15 daytime and 9 nighttime hours on a representative day, regardless of annual operating hours. With it off, the app retains Leq without a night penalty; that value is not a calculated 24-hour Ldn.",
-      "55 dBA Ldn is EPA health/welfare guidance, not a local legal limit. Compare it only with the continuous-operation Ldn scenario.",
-    ],
-    references: [
-      { source: sources.tower, supports: "108 dBA sound power per full-speed tower; logarithmic addition of multiple towers." },
-      { source: sources.iso, supports: "Geometrical spreading term 20 log10(r) + 11; the fixed atmospheric coefficient is the app’s approximation." },
-      { source: sources.noise, supports: "Day-night weighting and the 55 dBA Ldn outdoor residential reference." },
-    ],
-  },
   air: {
     label: "Diesel generator exhaust",
     inputs: "Facility electricity P (MW), diesel share b (fraction), homes distance d (m), physical stack height s (m).",
@@ -234,12 +220,16 @@ export const SIMULATOR_METHODS = {
     ],
   },
   waterPrice: {
-    label: "Illustrative water and sewer price increment",
-    inputs: "Annual-average cooling water from facility MW, PUE, hours, and site WUE.",
+    label: "Estimated water bill increase",
+    inputs: "P = total facility power (MW); PUE = facility energy / IT energy; h = operating hours/year; WUE = site water consumption (L/IT-kWh); Q = annual-average site water (US gal/day); s = water-to-production ratio; R = selected residential rate ($/1,000 US gal). Uses only direct on-site water, assuming it is supplied by Pittsburgh Water.",
     formulas: [
-      `Water share = cooling gal/day / ${PWSA_GALLONS_PER_DAY.toLocaleString("en-US")} gal/day`,
-      `Reference volumetric rate = $18.28 + $2.13 + $7.32 + $0.88 = $${PWSA_DOLLARS_PER_THOUSAND_GALLONS.toFixed(2)} per 1,000 US gal`,
-      "Illustrative increment ($/1,000 gal) = water share × reference volumetric rate",
+      "Find annual IT energy: E_IT = (P / PUE) × h × 1,000 kWh/year",
+      "Find annual site water: V = E_IT × WUE, in liters/year",
+      `Convert to annual-average daily water: Q = V / ${LITERS_PER_GALLON} / 365 US gal/day`,
+      `Compare with utility production: s = Q / ${PWSA_GALLONS_PER_DAY.toLocaleString("en-US")} US gal/day; percentage = 100 × s`,
+      `Add selected usage charges: R = $18.28 water + $2.13 PENNVEST water + $7.32 sewer conveyance + $0.88 PENNVEST sewer = $${PWSA_DOLLARS_PER_THOUSAND_GALLONS.toFixed(2)} / 1,000 US gal`,
+      "Apply the app's proportional scenario: added rate ΔR = s × R ($/1,000 US gal). This price-response equation is an app assumption, not a published utility formula.",
+      "Translate to selected monthly charges: Δbill = ΔR × gallons billed above the minimum / 1,000, assuming unchanged household use and minimum charges",
     ],
     assumptions: [
       "The app assumes the percentage rate increase equals cooling-water use divided by average utility production. Pittsburgh Water does not publish or validate that price-response equation. Average production is not spare capacity, and consumption is only a proxy for purchased water.",
@@ -247,6 +237,8 @@ export const SIMULATOR_METHODS = {
       "The service area is Pittsburgh Water’s, not all Allegheny County. Only the direct on-site estimate enters this scenario; electricity-associated off-site water is excluded. Consumption and purchased water are not interchangeable measurements.",
     ],
     references: [
+      { source: sources.greenGrid, supports: "Site-WUE definition rearranged to calculate annual on-site water; no household price-response equation." },
+      { source: sources.lbnl, supports: "Default PUE/WUE from the selected cooling-system chart medians; custom input values override them." },
       { source: sources.rates, supports: "Four residential volumetric components effective March 8, 2026; no causal price model." },
       { source: sources.production, supports: "65 million gal/day average production denominator; no remaining-capacity figure." },
     ],
@@ -258,16 +250,15 @@ export type SimulatorMethodId = keyof typeof SIMULATOR_METHODS;
 
 export const PARAMETER_IMPACTS: { parameter: string; impacts: string; explanation: string }[] = [
   { parameter: "Data center category", impacts: "Available cooling systems, median PUE/WUE, and fixed UPS range", explanation: "Maps SMB → Small, SPs → Midsize, Hyperscale/AI → Large-scale in Figure 4.4. Retains cooling when charted for the new group, otherwise selects a supported default, then loads its medians. Preserves facility MW and other design controls; AI has no separate chart group." },
-  { parameter: "Electricity usage", impacts: "IT load, energy, direct and off-site water, diesel exhaust, electricity-price scenario", explanation: "Total operating facility MW is the shared starting point." },
-  { parameter: "PUE", impacts: "IT/infrastructure split, direct water, combined water", explanation: "At fixed total MW, IT MW = facility MW / PUE; total electricity, off-site water, and backup MW stay fixed." },
+  { parameter: "Electricity usage", impacts: "IT load, energy, direct and off-site water, diesel exhaust, electricity- and water-price scenarios", explanation: "Total operating facility MW is the shared starting point." },
+  { parameter: "PUE", impacts: "IT/infrastructure split, direct water, combined water, water-price scenario", explanation: "At fixed total MW, IT MW = facility MW / PUE; total electricity, off-site water, and backup MW stay fixed." },
   { parameter: "UPS efficiency (fixed)", impacts: "Category reference only", explanation: "Read-only Table 4.3 range. Its losses are already represented in PUE, so no additional loss multiplier is applied." },
   { parameter: "Site area", impacts: "Displayed acreage only", explanation: "No acreage-derived impact is modeled; no external formula is applied." },
-  { parameter: "Cooling system", impacts: "PUE, site WUE, IT/infrastructure split, direct/combined water", explanation: "Loads the selected Figure 4.4 median PUE/WUE pair (approximately read from the chart). Chiller and adiabatic variants are separate. Does not change tower count or total electricity when facility MW is fixed." },
-  { parameter: "Site WUE", impacts: "Direct and combined water", explanation: "Liters consumed per IT kWh. Defaults to the selected cooling configuration's approximate median; can be overridden. Does not affect off-site electricity-associated water." },
-  { parameter: "Hours running", impacts: "Annual energy, average load, direct and off-site water, electricity-price scenario", explanation: "Does not scale operating noise or the one-hour diesel screen." },
-  { parameter: "Night operation", impacts: "Noise weighting only", explanation: "Applies the continuous-operation day-night penalty; does not alter annual energy or exhaust." },
-  { parameter: "Distance to homes", impacts: "Noise and diesel exhaust", explanation: "Noise uses at least 15 m; air uses the downwind peak when it lies beyond the homes." },
-  { parameter: "Cooling-tower cells", impacts: "Tower noise only", explanation: "Logarithmic sound-power addition; does not set WUE or water demand." },
+  { parameter: "Cooling system", impacts: "PUE, site WUE, IT/infrastructure split, direct/combined water, water-price scenario", explanation: "Loads the selected Figure 4.4 median PUE/WUE pair (approximately read from the chart). Chiller and adiabatic variants are separate. Does not change tower count or total electricity when facility MW is fixed." },
+  { parameter: "Site WUE", impacts: "Direct and combined water, water-price scenario", explanation: "Liters consumed per IT kWh. Defaults to the selected cooling configuration's approximate median; can be overridden. Does not affect off-site electricity-associated water." },
+  { parameter: "Hours running", impacts: "Annual energy, average load, direct and off-site water, electricity- and water-price scenarios", explanation: "Does not scale the one-hour diesel screen or noise while towers are operating. No day/night penalty is applied." },
+  { parameter: "Distance to homes", impacts: "Noise and diesel exhaust", explanation: `Noise decreases with spreading and air absorption; the model floors distance at ${RECEIVER_FLOOR_METERS} m. Air uses the downwind peak when it lies beyond the homes.` },
+  { parameter: "Tower-cell count", impacts: "Operating noise at homes", explanation: "Combines identical cell outputs using 10 log₁₀(N); doubling the count adds about 3 dB. Zero cells means no modeled tower source. Does not set PUE, WUE, or water demand." },
   { parameter: "Diesel backup share", impacts: "NO₂, PM₁₀, generator count", explanation: "Scales the MW assigned to the one-hour backup scenario." },
   { parameter: "Exhaust height", impacts: "NO₂, PM₁₀, plume height and screen distance", explanation: "Changes physical height before modeled buoyant rise is added." },
 ];

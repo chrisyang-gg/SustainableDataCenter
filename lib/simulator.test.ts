@@ -117,25 +117,43 @@ test("run snapshots normalize invalid inputs; UPS comes only from the category",
   for (const value of Object.values(impact)) if (typeof value === "number") assert.ok(Number.isFinite(value));
 });
 
-test("prices use facility electricity and direct water only; noise and diesel screen retain scale behavior", () => {
+test("prices use facility electricity and direct water only; diesel screen retains scale behavior", () => {
   const small = simulateDataCenter({ ...DEFAULT_SIMULATOR_INPUT, facilityMegawatts: 5, coolingCells: 2, backupFraction: 0 });
   const large = simulateDataCenter({ ...DEFAULT_SIMULATOR_INPUT, facilityMegawatts: 100, coolingCells: 40 });
   assert.equal(small.no2Micrograms, 0);
-  assert.ok(large.noiseLeqDba !== null && small.noiseLeqDba !== null && large.noiseLeqDba > small.noiseLeqDba);
   assert.ok(large.no2Micrograms > 1_000 && large.no2Micrograms < 10_000);
   assert.ok(large.stacks > 1);
   close(large.electricityCentsPerKwh, PA_RESIDENTIAL_CENTS_PER_KWH * (100 / DUQUESNE_SUMMER_PEAK_MW));
   close(large.waterDollarsPerThousandGallons, PWSA_DOLLARS_PER_THOUSAND_GALLONS * (large.gallonsPerDay / PWSA_GALLONS_PER_DAY));
   assert.ok(large.waterDollarsPerThousandGallons > small.waterDollarsPerThousandGallons);
   assert.match(large.electricityAssumption, /app assumption/);
-  assert.match(large.noiseNote, /ISO 9613-2/);
 });
 
-test("daytime-only operation skips the night noise penalty without changing water or energy", () => {
-  const night = simulateDataCenter(DEFAULT_SIMULATOR_INPUT);
-  const day = simulateDataCenter({ ...DEFAULT_SIMULATOR_INPUT, runsAllNight: false });
-  assert.equal(day.noiseLdnDba, day.noiseLeqDba);
-  assert.ok((night.noiseLdnDba ?? 0) > (night.noiseLeqDba ?? 0));
-  assert.equal(day.facilityEnergyKwh, night.facilityEnergyKwh);
-  assert.equal(day.totalWaterLitersPerYear, night.totalWaterLitersPerYear);
+test("operating noise follows tower count and distance without night weighting; other impacts remain available", () => {
+  const baseline = simulateDataCenter(DEFAULT_SIMULATOR_INPUT);
+  const example = simulateDataCenter({ ...DEFAULT_SIMULATOR_INPUT, coolingCells: 2, homesMeters: 100 });
+  close(example.noiseLeqDba!, 59.81029995663981);
+  const doubled = simulateDataCenter({ ...example.configuration, coolingCells: 4 });
+  close(doubled.noiseLeqDba! - example.noiseLeqDba!, 3.010299956639812);
+  const farther = simulateDataCenter({ ...example.configuration, homesMeters: 200 });
+  close(example.noiseLeqDba! - farther.noiseLeqDba!, 6.220599913279624);
+  const tooClose = simulateDataCenter({ ...example.configuration, homesMeters: 1 });
+  const floor = simulateDataCenter({ ...example.configuration, homesMeters: 15 });
+  close(tooClose.noiseLeqDba!, floor.noiseLeqDba!);
+  for (const coolingCells of [0, 1, 10, 400]) {
+    for (const runsAllNight of [false, true]) {
+      const impact = simulateDataCenter({ ...DEFAULT_SIMULATOR_INPUT, coolingCells, runsAllNight });
+      assert.equal(impact.configuration.coolingCells, coolingCells);
+      assert.equal(impact.coolingCells, coolingCells);
+      if (coolingCells === 0) assert.equal(impact.noiseLeqDba, null);
+      else {
+        assert.ok(Number.isFinite(impact.noiseLeqDba));
+        assert.equal(impact.noiseLeqDba, simulateDataCenter({ ...impact.configuration, runsAllNight: !runsAllNight, hoursPerYear: 1 }).noiseLeqDba);
+      }
+      assert.equal(impact.noiseLdnDba, null);
+      assert.equal(impact.facilityEnergyKwh, baseline.facilityEnergyKwh);
+      assert.equal(impact.totalWaterLitersPerYear, baseline.totalWaterLitersPerYear);
+      assert.equal(impact.no2Micrograms, baseline.no2Micrograms);
+    }
+  }
 });
