@@ -87,6 +87,7 @@ export default function FacilityMap() {
       ).tone
     : "debated";
   const whatIf = pathname.startsWith("/what-if");
+  const showFacilities = !pathname.startsWith("/simulator");
   const whatIfPin = whatIf ? parsePin(searchParams.get("pin")) : null;
   const whatIfLongitude = whatIfPin?.longitude;
   const whatIfLatitude = whatIfPin?.latitude;
@@ -230,7 +231,7 @@ export default function FacilityMap() {
             paint={{ "line-color": reminderColor(areaTone), "line-width": 2.4 }}
           />
         </Source>
-        {facilities.map((facility) => {
+        {showFacilities && facilities.map((facility) => {
           const position = markerPosition(facility);
           const active = facility.slug === selected?.slug;
           return (
@@ -284,12 +285,16 @@ export default function FacilityMap() {
         <LegendSwatch className="bg-[#3cba6a]" label="Possible in a district" />
         <LegendSwatch className="bg-[#e6b422]" label="Debated or needs approval" />
         <LegendSwatch className="bg-[#e24b4b]" label="Ordinance blocks the use" />
-        <p className="mt-2 mb-1 tracking-[0.14em] text-[#a39e93] uppercase">Facilities</p>
-        <LegendDot className="bg-[#7eb6ff]" label="Existing" />
-        <LegendDot className="bg-[#f9a825]" label="Permits under review" />
-        <LegendDot className="bg-[#ef6c00]" label="Proposed, no DEP file" />
-        <LegendDot className="bg-[#8d887e]" label="Planned" />
-        <LegendDot className="border border-[#ef6c00] bg-black" label="Approximate location" />
+        {showFacilities && (
+          <>
+            <p className="mt-2 mb-1 tracking-[0.14em] text-[#a39e93] uppercase">Facilities</p>
+            <LegendDot className="bg-[#7eb6ff]" label="Existing" />
+            <LegendDot className="bg-[#f9a825]" label="Permits under review" />
+            <LegendDot className="bg-[#ef6c00]" label="Proposed, no DEP file" />
+            <LegendDot className="bg-[#8d887e]" label="Planned" />
+            <LegendDot className="border border-[#ef6c00] bg-black" label="Approximate location" />
+          </>
+        )}
       </div>
     </div>
   );

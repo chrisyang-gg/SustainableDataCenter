@@ -10,7 +10,6 @@ import {
   soundPowerDba,
 } from "@/lib/impact";
 import {
-  DUQUESNE_SUMMER_PEAK_MW,
   PA_RESIDENTIAL_CENTS_PER_KWH,
   PWSA_DOLLARS_PER_THOUSAND_GALLONS,
   PWSA_GALLONS_PER_DAY,
@@ -27,6 +26,10 @@ import { GRID_WATER_L_PER_FACILITY_KWH } from "@/lib/lbnl-simulator";
 
 function number(value: number, decimals = 2): string {
   return value.toLocaleString("en-US", { maximumFractionDigits: decimals });
+}
+
+function money(value: number): string {
+  return value.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
 }
 
 function workedCalculation(id: SimulatorMethodId, impact: SimulatorImpact): string[] {
@@ -63,11 +66,56 @@ function workedCalculation(id: SimulatorMethodId, impact: SimulatorImpact): stri
         `Screen results: NO₂ = ${number(impact.no2Micrograms)} µg/m³; PM₁₀ = ${number(impact.pm10Micrograms)} µg/m³`,
       ];
     }
-    case "electricityPrice":
+    case "gridPeak": {
+      const { year, peakMw } = impact.electricityBaseline;
+      const { grossMw, curtailedMw, suppliedOnSiteMw, drawMw } = impact.peakGridLoad;
       return [
-        `${number(impact.averageMegawatts)} / ${number(DUQUESNE_SUMMER_PEAK_MW)} = ${number(impact.electricityShare * 100, 4)}% load-to-peak ratio`,
+        `1. Facility demand at the grid peak = ${number(c.facilityMegawatts)} MW × ${number(c.peakLoadPercent)}% = ${number(grossMw)} MW`,
+        `2. Load after curtailment = ${number(grossMw)} MW − ${number(curtailedMw)} MW applied (of ${number(c.dependableCurtailmentMw)} MW entered) = ${number(grossMw - curtailedMw)} MW`,
+        `3. Facility grid draw = ${number(grossMw - curtailedMw)} MW − ${number(suppliedOnSiteMw)} MW applied on site (of ${number(c.dependableOnSiteMw)} MW entered) = ${number(drawMw)} MW`,
+        `4. Zone load at that peak = ${number(peakMw)} MW (${year} baseline) + ${number(drawMw)} MW = ${number(impact.summerPeakWithProjectMw)} MW`,
+      ];
+    }
+    case "siteCapacity": {
+      const { drawMw } = impact.peakGridLoad;
+      const { headroomMw, shortfallMw } = impact.siteCapacity;
+      if (headroomMw === null) {
+        return [
+          `Net peak-hour grid draw = ${number(drawMw)} MW`,
+          drawMw === 0
+            ? "Zero grid draw gives a shortfall of 0 MW at this peak hour."
+            : `Site headroom = unknown. Possible shortfall = 0 to ${number(drawMw)} MW.`,
+        ];
+      }
+      return [`Shortfall = max(0, ${number(drawMw)} MW grid draw − ${number(headroomMw)} MW headroom) = ${number(shortfallMw ?? 0)} MW`];
+    }
+    case "upgradeCosts": {
+      const inputs = c.upgradeCosts;
+      const { minimumBillingMw, billedDemandMw, annualDemandPayment, annualCosts } = impact.utilityUpgradeCosts;
+      const demandSteps = [
+        `Minimum billing demand = ${number(inputs.contractedDemandMw)} MW × ${number(inputs.minimumBillingPercent)}% = ${number(minimumBillingMw)} MW`,
+        `Billed demand per charged month = max(${number(inputs.monthlyPeakDemandMw)}, ${number(minimumBillingMw)}) = ${number(billedDemandMw)} MW`,
+        `Annual demand payment toward upgrades = ${number(billedDemandMw * 1000)} kW × ${money(inputs.upgradeChargePerKwMonth)}/kW-month × ${inputs.monthsBilled} months = ${money(annualDemandPayment)}/year`,
+      ];
+      if (inputs.capitalCost === null || annualCosts === null) {
+        return [...demandSteps, "Provide a one-time upgrade cost to calculate the net annual cost."];
+      }
+      return [
+        `Capital to recover = ${money(inputs.capitalCost)} − ${money(annualCosts.appliedUpfrontContribution)} applied upfront = ${money(annualCosts.capitalToRecover)}`,
+        `Capital recovery factor over ${inputs.recoveryYears} years at ${number(inputs.financeRatePercent)}% = ${number(annualCosts.capitalRecoveryFactor, 8)}`,
+        `Annual utility cost = ${money(annualCosts.annualCapitalCost)} annualized capital + ${money(inputs.annualOperatingCost)} additional cost = ${money(annualCosts.annualCost)}/year`,
+        ...demandSteps,
+        `Upgrade cost left to recover = max(0, ${money(annualCosts.annualCost)} − ${money(annualCosts.annualUpgradePayments)} annual upgrade payments) = ${money(annualCosts.annualUpgradeCostRemaining)}/year`,
+        `Net annual cost = ${money(annualCosts.annualUpgradeCostRemaining)} − ${money(inputs.annualSharedGridContribution)} contribution to existing grid costs = ${money(annualCosts.annualNetCost)}/year`,
+      ];
+    }
+    case "electricityPrice": {
+      const { peakMw } = impact.electricityBaseline;
+      return [
+        `${number(impact.averageMegawatts)} / ${number(peakMw)} = ${number(impact.electricityShare * 100, 4)}% load-to-peak ratio`,
         `${number(PA_RESIDENTIAL_CENTS_PER_KWH)} × ${number(impact.electricityShare, 6)} = +${number(impact.electricityCentsPerKwh, 4)} ¢/kWh (illustrative increment)`,
       ];
+    }
     case "waterPrice":
       return [
         `Annual IT energy = (${number(c.facilityMegawatts)} MW / ${number(c.pue)}) × ${number(c.hoursPerYear)} h × 1,000 = ${number(impact.itEnergyKwh)} kWh/year`,

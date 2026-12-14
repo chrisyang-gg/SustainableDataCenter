@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DEFAULT_UTILITY_UPGRADE_COSTS } from "./utility-upgrade-cost.ts";
 import { COOLING_MEDIANS, coolingMedian, coolingMedians, DATA_CENTER_PROFILES, GRID_WATER_L_PER_FACILITY_KWH, type DataCenterProfileId } from "./lbnl-simulator.ts";
 import {
-  applyCoolingSystem, applyDataCenterProfile, DEFAULT_SIMULATOR_INPUT, DUQUESNE_SUMMER_PEAK_MW,
+  applyCoolingSystem, applyDataCenterProfile, DEFAULT_SIMULATOR_INPUT,
   PA_RESIDENTIAL_CENTS_PER_KWH, PWSA_DOLLARS_PER_THOUSAND_GALLONS,
   PWSA_GALLONS_PER_DAY, simulateDataCenter, type SimulatorInput,
 } from "./simulator.ts";
@@ -123,10 +124,106 @@ test("prices use facility electricity and direct water only; diesel screen retai
   assert.equal(small.no2Micrograms, 0);
   assert.ok(large.no2Micrograms > 1_000 && large.no2Micrograms < 10_000);
   assert.ok(large.stacks > 1);
-  close(large.electricityCentsPerKwh, PA_RESIDENTIAL_CENTS_PER_KWH * (100 / DUQUESNE_SUMMER_PEAK_MW));
+  close(large.electricityCentsPerKwh, PA_RESIDENTIAL_CENTS_PER_KWH * (100 / 2663));
   close(large.waterDollarsPerThousandGallons, PWSA_DOLLARS_PER_THOUSAND_GALLONS * (large.gallonsPerDay / PWSA_GALLONS_PER_DAY));
   assert.ok(large.waterDollarsPerThousandGallons > small.waterDollarsPerThousandGallons);
-  assert.match(large.electricityAssumption, /app assumption/);
+  assert.match(large.electricityAssumption, /assumes a proportional price response/);
+});
+
+test("electricity adds hypothetical load to the selected year's forecast", () => {
+  const input = { ...DEFAULT_SIMULATOR_INPUT, openYear: 2030, facilityMegawatts: 100 };
+  const hypothetical = simulateDataCenter(input);
+  assert.equal(hypothetical.electricityBaseline.peakMw, 2705);
+  assert.equal(hypothetical.summerPeakWithProjectMw, 2805);
+  close(hypothetical.electricityCentsPerKwh, PA_RESIDENTIAL_CENTS_PER_KWH * (100 / 2705));
+  assert.equal(simulateDataCenter({ ...input, openYear: 2046 }).summerPeakWithProjectMw, 3284);
+  assert.equal(simulateDataCenter({ ...input, openYear: 2047 }).configuration.openYear, DEFAULT_SIMULATOR_INPUT.openYear);
+});
+
+test("grid peak uses coincident facility load and dependable reductions", () => {
+  const input = { ...DEFAULT_SIMULATOR_INPUT, openYear: 2030, facilityMegawatts: 100 };
+  const baseline = simulateDataCenter(input);
+  assert.deepEqual(baseline.peakGridLoad, { grossMw: 100, curtailedMw: 0, suppliedOnSiteMw: 0, drawMw: 100 });
+
+  const flexible = simulateDataCenter({
+    ...input, peakLoadPercent: 90, dependableCurtailmentMw: 10, dependableOnSiteMw: 20,
+  });
+  assert.deepEqual(flexible.peakGridLoad, { grossMw: 90, curtailedMw: 10, suppliedOnSiteMw: 20, drawMw: 60 });
+  assert.equal(flexible.summerPeakWithProjectMw, 2765);
+  assert.equal(flexible.facilityEnergyKwh, baseline.facilityEnergyKwh);
+  assert.equal(flexible.electricityCentsPerKwh, baseline.electricityCentsPerKwh);
+});
+
+test("grid peak credits are limited to remaining load and never imply export", () => {
+  const input = { ...DEFAULT_SIMULATOR_INPUT, facilityMegawatts: 100, peakLoadPercent: 40 };
+  const covered = simulateDataCenter({ ...input, dependableCurtailmentMw: 15, dependableOnSiteMw: 50 });
+  assert.deepEqual(covered.peakGridLoad, { grossMw: 40, curtailedMw: 15, suppliedOnSiteMw: 25, drawMw: 0 });
+  assert.equal(covered.summerPeakWithProjectMw, covered.electricityBaseline.peakMw);
+
+  const curtailed = simulateDataCenter({ ...input, dependableCurtailmentMw: 50, dependableOnSiteMw: 50 });
+  assert.deepEqual(curtailed.peakGridLoad, { grossMw: 40, curtailedMw: 40, suppliedOnSiteMw: 0, drawMw: 0 });
+  const invalid = simulateDataCenter({ ...input, peakLoadPercent: NaN, dependableCurtailmentMw: -10, dependableOnSiteMw: Infinity });
+  assert.deepEqual(invalid.peakGridLoad, { grossMw: 100, curtailedMw: 0, suppliedOnSiteMw: 0, drawMw: 100 });
+});
+
+test("site shortfall compares net peak draw against given or assumed headroom", () => {
+  const input = { ...DEFAULT_SIMULATOR_INPUT, openYear: 2030, facilityMegawatts: 100,
+    peakLoadPercent: 90, dependableCurtailmentMw: 10, dependableOnSiteMw: 20 };
+  const baseline = simulateDataCenter(input);
+  assert.deepEqual(baseline.siteCapacity, { headroomMw: null, shortfallMw: null });
+
+  const study = simulateDataCenter({ ...input, siteHeadroomScenario: "study", siteHeadroomMw: 40 });
+  assert.deepEqual(study.siteCapacity, { headroomMw: 40, shortfallMw: 20 });
+  assert.equal(study.summerPeakWithProjectMw, baseline.summerPeakWithProjectMw);
+  assert.equal(study.electricityCentsPerKwh, baseline.electricityCentsPerKwh);
+
+  const expected = { enough: [60, 0], partial: [30, 30], none: [0, 60] } as const;
+  for (const scenario of ["enough", "partial", "none"] as const) {
+    const [headroomMw, shortfallMw] = expected[scenario];
+    assert.deepEqual(simulateDataCenter({ ...input, siteHeadroomScenario: scenario }).siteCapacity, { headroomMw, shortfallMw });
+  }
+  assert.equal(simulateDataCenter({ ...input, siteHeadroomScenario: "study", siteHeadroomMw: 80 }).siteCapacity.shortfallMw, 0);
+  assert.equal(simulateDataCenter({ ...input, siteHeadroomScenario: "study", siteHeadroomMw: 0 }).siteCapacity.shortfallMw, 60);
+});
+
+test("missing site headroom stays unknown unless peak grid draw is zero", () => {
+  const input = { ...DEFAULT_SIMULATOR_INPUT, siteHeadroomScenario: "study" as const };
+  for (const siteHeadroomMw of [null, -1, Infinity]) {
+    assert.deepEqual(simulateDataCenter({ ...input, siteHeadroomMw }).siteCapacity, { headroomMw: null, shortfallMw: null });
+  }
+  assert.deepEqual(simulateDataCenter({ ...input, peakLoadPercent: 0 }).siteCapacity, { headroomMw: null, shortfallMw: 0 });
+});
+
+test("utility costs annualize the unfunded upgrade and deduct annual payments", () => {
+  const upgradeCosts = { ...DEFAULT_UTILITY_UPGRADE_COSTS, capitalCost: 20_000_000,
+    upfrontContribution: 8_000_000, annualUpgradePayment: 200_000 };
+  const impact = simulateDataCenter({ ...DEFAULT_SIMULATOR_INPUT, upgradeCosts });
+  const costs = impact.utilityUpgradeCosts.annualCosts;
+  assert.ok(costs);
+  assert.equal(costs.capitalToRecover, 12_000_000);
+  assert.equal(costs.annualCost, 600_000);
+  assert.equal(costs.annualNetCost, 400_000);
+  assert.equal(impact.electricityCentsPerKwh, simulateDataCenter(DEFAULT_SIMULATOR_INPUT).electricityCentsPerKwh);
+
+  const financed = simulateDataCenter({ ...DEFAULT_SIMULATOR_INPUT, upgradeCosts: { ...upgradeCosts, financeRatePercent: 5, annualOperatingCost: 25_000 } });
+  close(financed.utilityUpgradeCosts.annualCosts!.annualCost, 987_911.046288296);
+});
+
+test("utility costs apply the demand floor for the billed months and preserve an unknown cost", () => {
+  const upgradeCosts = { ...DEFAULT_UTILITY_UPGRADE_COSTS, contractedDemandMw: 50, monthlyPeakDemandMw: 10,
+    minimumBillingPercent: 80, upgradeChargePerKwMonth: 1, monthsBilled: 6 };
+  const run = (changes: Partial<typeof upgradeCosts>) => simulateDataCenter({
+    ...DEFAULT_SIMULATOR_INPUT, upgradeCosts: { ...upgradeCosts, ...changes },
+  }).utilityUpgradeCosts;
+  assert.deepEqual(run({}), { minimumBillingMw: 40, billedDemandMw: 40, annualDemandPayment: 240_000, annualCosts: null });
+  assert.equal(run({ monthlyPeakDemandMw: 0 }).annualDemandPayment, 240_000);
+  assert.equal(run({ monthlyPeakDemandMw: 45 }).annualDemandPayment, 270_000);
+  assert.equal(run({ monthsBilled: 0 }).annualDemandPayment, 0);
+
+  const covered = run({ capitalCost: 20_000_000, upfrontContribution: 25_000_000, annualSharedGridContribution: 50_000 });
+  assert.equal(covered.annualCosts?.appliedUpfrontContribution, 20_000_000);
+  assert.equal(covered.annualCosts?.annualUpgradeCostRemaining, 0);
+  assert.equal(covered.annualCosts?.annualNetCost, -50_000);
 });
 
 test("operating noise follows tower count and distance without night weighting; other impacts remain available", () => {

@@ -14,8 +14,8 @@ import {
   SCREEN_WIND_MPS,
 } from "@/lib/impact";
 import { GRID_WATER_L_PER_FACILITY_KWH, LBNL_REPORT_URL, WUE_DEFINITION_URL } from "@/lib/lbnl-simulator";
+import { DUQUESNE_FORECAST_TABLES_URL } from "@/lib/duquesne-forecast";
 import {
-  DUQUESNE_SUMMER_PEAK_MW,
   PA_RESIDENTIAL_CENTS_PER_KWH,
   PWSA_DOLLARS_PER_THOUSAND_GALLONS,
   PWSA_GALLONS_PER_DAY,
@@ -85,9 +85,29 @@ const sources = {
     locator: "Pennsylvania row, Residential / Year 2025 column; cents per kWh.",
   },
   duquesne: {
-    title: "Duquesne Light (May 30, 2025), Summer Readiness Overview Report",
-    href: "https://www.puc.pa.gov/media/3498/dlc-2025-summer-readiness-overview-report.pdf#page=7",
-    locator: "Printed p. 6 (PDF p. 7), §III, Capacity Planning: 2025 summer forecasted peak load.",
+    title: "PJM, January 2026 Load Forecast tables",
+    href: DUQUESNE_FORECAST_TABLES_URL,
+    locator: "DLCO row in Table B-1, summer peak forecast for 2026–2046.",
+  },
+  duquesneLoadStudy: {
+    title: "Duquesne Light, Large Load Customer Growth",
+    href: "https://www.duquesnelight.com/working-with-us/construction-renovation-and-service-request/large-load-customer-growth",
+    locator: "Steps 4–5 of the transmission interconnection process and definition of transmission load study.",
+  },
+  esigDependablePower: {
+    title: "ESIG and The Brattle Group (2026), Impacts of Large Loads on Electricity Rates",
+    href: "https://www.esig.energy/wp-content/uploads/2026/10/ESIG-Large-Load-Rate-Impacts-report-2026.pdf#page=32",
+    locator: "Printed p. 19, Treatment of BYONC Arrangements in Utility Planning and footnote 32.",
+  },
+  esigCostRecovery: {
+    title: "ESIG and The Brattle Group (2026), Impacts of Large Loads on Electricity Rates",
+    href: "https://www.esig.energy/wp-content/uploads/2026/10/ESIG-Large-Load-Rate-Impacts-report-2026.pdf",
+    locator: "Printed pp. 13–16, minimum billing demand and direct cost assignment.",
+  },
+  capitalRecovery: {
+    title: "NREL, Annual Technology Baseline",
+    href: "https://docs.nlr.gov/docs/fy24osti/87622.pdf#page=20",
+    locator: "Slide 20, capital recovery factor equation.",
   },
   rates: {
     title: "Pittsburgh Water, rates effective March 8, 2026",
@@ -201,22 +221,78 @@ export const SIMULATOR_METHODS = {
       { source: sources.no2, supports: "100 ppb reference and its averaging/statistical form; the mass conversion is arithmetic." },
     ],
   },
-  electricityPrice: {
-    label: "Illustrative electricity price increment",
-    inputs: "Facility electricity P (MW) and annual hours h.",
+  gridPeak: {
+    label: "Electricity draw during the grid peak",
+    inputs: "Facility operating MW, percent running at the summer grid peak, dependable curtailment and on-site supply in MW, and the opening year's Duquesne Light summer peak forecast.",
     formulas: [
-      `Average facility MW = P × h / ${HOURS_PER_YEAR}`,
-      `Load share = average facility MW / ${DUQUESNE_SUMMER_PEAK_MW.toLocaleString("en-US")} MW`,
-      `Illustrative increment (¢/kWh) = load share × ${PA_RESIDENTIAL_CENTS_PER_KWH} ¢/kWh`,
+      "1. Facility demand at the grid peak = operating facility MW × peak-hour percentage / 100",
+      "2. Load after curtailment = facility demand at the grid peak − the smaller of dependable curtailment and facility demand",
+      "3. Facility grid draw = load after curtailment − the smaller of dependable on-site power and the remaining load",
+      "4. Zone load at that peak = published Duquesne Light summer peak + facility grid draw",
     ],
     assumptions: [
-      "The app assumes the percentage price increase equals the facility’s annual-average load divided by a historical utility peak. Neither EIA nor Duquesne Light supplies or validates this price-response equation.",
-      "Average load divided by peak load is a scale comparison, not the data center’s actual energy-market share. It omits generation mix, grid upgrades, tariffs, cost allocation, and regulatory decisions. This is an illustrative increment, not the new total rate or a forecast of a household bill.",
-      "PUE does not change this result when total facility MW is held fixed. The historical Pennsylvania statewide rate is not a site-specific Duquesne Light tariff.",
+      "The default assumes full operation at the grid peak and 0 MW of dependable reductions. Positive reductions are scenario inputs. Use the MW the utility can rely on for the same hours and full event duration.",
+      "Enter distinct reductions that can happen together. Curtailment reduces electricity use, while on-site power serves part of the remaining use. Credit each resource once and cap both reductions at the load they can cover. The model floors grid draw at zero.",
+      "The zone result is for the modeled summer peak hour. Finding the highest combined load across the year requires hourly load data; assessing site headroom requires a connection study.",
+    ],
+    references: [
+      { source: sources.duquesne, supports: "Published Duquesne Light summer peak for the selected year." },
+      { source: sources.esigDependablePower, supports: "Planning credit depends on dependable performance and operator recognition. The app uses a simplified power balance, with dependable MW supplied by the user." },
+    ],
+  },
+  siteCapacity: {
+    label: "Site capacity shortfall",
+    inputs: "Net facility grid draw at the modeled summer peak and spare capacity at the proposed connection point for the same hour and year.",
+    formulas: [
+      "Site capacity shortfall (MW) = max(0, net peak-hour grid draw − site headroom)",
+      "Scenario headroom = 100% of grid draw for enough capacity, 50% for partial capacity, or 0 MW for no spare capacity.",
+    ],
+    assumptions: [
+      "A site headroom value represents extra deliverable power available to this project under the opening year's grid conditions. The Duquesne Light zonal forecast is a demand baseline.",
+      "The preset values are hypothetical. With unknown headroom, the potential shortfall ranges from zero to the facility's full peak-hour grid draw.",
+      "A positive shortfall flags a potential constraint at the modeled hour. Utility studies assess connection requirements across grid conditions and identify required upgrades.",
+    ],
+    references: [
+      { source: sources.duquesneLoadStudy, supports: "Duquesne Light studies the requested load profile and identifies upgrades. The simulator uses a simplified capacity comparison." },
+    ],
+  },
+  upgradeCosts: {
+    label: "Annual utility cost after developer payments",
+    inputs: "One-time upgrade cost, upfront developer funding, recovery period, financing rate, additional annual utility costs, and developer payments expected in the modeled year.",
+    formulas: [
+      "Capital to recover = max(0, one-time upgrade cost − upfront developer funding)",
+      "Annual cost = capital to recover × capital recovery factor + additional annual utility costs",
+      "Capital recovery factor = r ÷ [1 − (1 + r) raised to the power −n], or 1 ÷ n at a zero rate. r is the annual financing rate as a decimal and n is the recovery period in years.",
+      "Billing demand (MW) = max(monthly billing peak, contracted demand × minimum billing percentage ÷ 100)",
+      "Annual demand payments toward upgrades = billing MW × 1,000 × upgrade charge per kW-month × months billed",
+      "Upgrade cost left to recover = max(0, annual cost − annual demand payments toward upgrades − other annual upgrade payments)",
+      "Net annual cost before customer allocation = upgrade cost left to recover − separate contribution to existing grid costs",
+    ],
+    assumptions: [
+      "Annual capital recovery is levelized across the selected recovery period. The defaults of 20 years and 0% financing reproduce a straight-line illustration. Enter other recoverable annual costs separately.",
+      "This scenario uses one representative billing peak and charge for all billed months in the modeled year. Use the contract terms for a delayed opening. Annual cost assumes a full year of cost recovery once the upgrades are in service.",
+      "Use each developer payment once. Upfront funding and dedicated upgrade payments are credited only up to the costs they cover. Enter any distinct contribution toward existing shared grid costs separately.",
+      "The result is before residential cost allocation. Site capacity shortfall is measured in MW and an upgrade estimate must be supplied separately.",
+    ],
+    references: [
+      { source: sources.duquesneLoadStudy, supports: "Transmission study estimates and project funding agreements." },
+      { source: sources.capitalRecovery, supports: "Capital recovery factor used to convert a one-time cost to an annual amount." },
+      { source: sources.esigCostRecovery, supports: "Minimum billing demand, direct assignment of upgrade costs, and separate contributions to existing grid costs." },
+    ],
+  },
+  electricityPrice: {
+    label: "Illustrative electricity price increment",
+    inputs: "Expected opening year, facility electricity P (MW), and annual operating hours h.",
+    formulas: [
+      `Illustrative increment (¢/kWh) = (P × h / ${HOURS_PER_YEAR} / published DLCO summer peak) × ${PA_RESIDENTIAL_CENTS_PER_KWH} ¢/kWh`,
+    ],
+    assumptions: [
+      "This price illustration uses annual-average facility load. Estimating bill savings from peak-hour reductions requires an annual grid-purchase and cost model.",
+      "The illustrative price increment uses a historical statewide price as a reference and assumes a proportional response. Grid upgrades, local tariffs, and cost allocation are outside that formula.",
     ],
     references: [
       { source: sources.eia, supports: "19.29¢/kWh historical Pennsylvania residential reference price only." },
-      { source: sources.duquesne, supports: "2,703 MW historical forecasted system peak only." },
+      { source: sources.duquesne, supports: "Published year-specific summer peak for Duquesne Light." },
     ],
   },
   waterPrice: {
@@ -250,7 +326,11 @@ export type SimulatorMethodId = keyof typeof SIMULATOR_METHODS;
 
 export const PARAMETER_IMPACTS: { parameter: string; impacts: string; explanation: string }[] = [
   { parameter: "Data center category", impacts: "Available cooling systems, median PUE/WUE, and fixed UPS range", explanation: "Maps SMB → Small, SPs → Midsize, Hyperscale/AI → Large-scale in Figure 4.4. Retains cooling when charted for the new group, otherwise selects a supported default, then loads its medians. Preserves facility MW and other design controls; AI has no separate chart group." },
-  { parameter: "Electricity usage", impacts: "IT load, energy, direct and off-site water, diesel exhaust, electricity- and water-price scenarios", explanation: "Total operating facility MW is the shared starting point." },
+  { parameter: "Electricity usage", impacts: "IT load, energy, grid peak-hour draw, direct and off-site water, diesel exhaust, electricity- and water-price scenarios", explanation: "Total operating facility MW is the shared starting point." },
+  { parameter: "Expected opening year", impacts: "Duquesne Light peak comparison and electricity price scenario", explanation: "Selects the published summer peak used as the baseline." },
+  { parameter: "Peak-hour load, curtailment, and on-site power", impacts: "Facility grid draw and zone load at the summer peak", explanation: "Applies the operating percentage, then subtracts dependable reductions that can occur together." },
+  { parameter: "Spare capacity at the connection point", impacts: "Site capacity shortfall", explanation: "Compares the facility's net peak-hour grid draw with available site headroom." },
+  { parameter: "Upgrade costs and developer payments", impacts: "Annual utility cost before customer allocation", explanation: "Annualizes the supplied upgrade estimate and applies upfront, demand-based, and other developer payments according to how they are allocated." },
   { parameter: "PUE", impacts: "IT/infrastructure split, direct water, combined water, water-price scenario", explanation: "At fixed total MW, IT MW = facility MW / PUE; total electricity, off-site water, and backup MW stay fixed." },
   { parameter: "UPS efficiency (fixed)", impacts: "Category reference only", explanation: "Read-only Table 4.3 range. Its losses are already represented in PUE, so no additional loss multiplier is applied." },
   { parameter: "Site area", impacts: "Displayed acreage only", explanation: "No acreage-derived impact is modeled; no external formula is applied." },

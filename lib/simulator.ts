@@ -18,6 +18,8 @@ import {
   type CoolingChoice,
   type DataCenterProfileId,
 } from "@/lib/lbnl-simulator";
+import { DEFAULT_DUQUESNE_FORECAST_YEAR, duquesneForecast } from "@/lib/duquesne-forecast";
+import { DEFAULT_UTILITY_UPGRADE_COSTS, estimateUtilityUpgradeCosts, normalizeUtilityUpgradeCosts, type UtilityUpgradeCostInputs } from "@/lib/utility-upgrade-cost";
 export type { CoolingChoice, DataCenterProfileId } from "@/lib/lbnl-simulator";
 
 /** EIA Electric Power Annual, Pennsylvania residential price, 2025. */
@@ -25,12 +27,6 @@ export const PA_RESIDENTIAL_CENTS_PER_KWH = 19.29;
 
 /** WHO community-noise guideline: outdoor serious annoyance, LAeq over 16 daytime/evening hours. */
 export const WHO_OUTDOOR_ANNOYANCE_DBA = 55;
-
-/**
- * Duquesne Light 2025 summer forecasted peak, from the company's summer
- * readiness report filed with the Pennsylvania PUC.
- */
-export const DUQUESNE_SUMMER_PEAK_MW = 2703;
 
 /** Pittsburgh Water stated average production. */
 export const PWSA_GALLONS_PER_DAY = 65_000_000;
@@ -41,10 +37,31 @@ export const PWSA_GALLONS_PER_DAY = 65_000_000;
  */
 export const PWSA_DOLLARS_PER_THOUSAND_GALLONS = 18.28 + 2.13 + 7.32 + 0.88;
 
+export const SITE_HEADROOM_SCENARIOS = {
+  unknown: "Unknown",
+  study: "Enter a site headroom value",
+  enough: "Assume enough for the full grid draw",
+  partial: "Assume enough for half the grid draw",
+  none: "Assume no spare capacity",
+} as const;
+
+type SiteHeadroomScenario = keyof typeof SITE_HEADROOM_SCENARIOS;
+
 export type SimulatorInput = {
   profile: DataCenterProfileId;
+  openYear?: number;
   /** Facility electricity, IT plus overhead, in MW while it is running. */
   facilityMegawatts: number;
+  /** Percent of operating facility MW expected at the summer grid peak, before reductions. */
+  peakLoadPercent?: number;
+  /** Dependable on-site MW available to serve the facility during the same peak event. */
+  dependableOnSiteMw?: number;
+  /** Dependable reduction in facility consumption during the peak, excluding on-site supply. */
+  dependableCurtailmentMw?: number;
+  siteHeadroomScenario?: SiteHeadroomScenario;
+  /** Spare MW at the site connection during the modeled peak, if supplied. */
+  siteHeadroomMw?: number | null;
+  upgradeCosts?: UtilityUpgradeCostInputs;
   pue: number;
   areaAcres: number;
   cooling: CoolingChoice;
@@ -58,9 +75,14 @@ export type SimulatorInput = {
   releaseMeters: number;
 };
 
+type SimulatorConfiguration = SimulatorInput & Required<Pick<SimulatorInput,
+  "openYear" | "peakLoadPercent" | "dependableOnSiteMw" | "dependableCurtailmentMw"
+  | "siteHeadroomScenario" | "siteHeadroomMw" | "upgradeCosts"
+>>;
+
 export type SimulatorImpact = {
   /** Normalized inputs captured for this run's calculation and references. */
-  configuration: SimulatorInput;
+  configuration: SimulatorConfiguration;
   facilityMegawatts: number;
   itMegawatts: number;
   facilityEnergyKwh: number;
@@ -84,6 +106,17 @@ export type SimulatorImpact = {
   stacks: number;
   effectiveHeightMeters: number;
   averageMegawatts: number;
+  electricityBaseline: ReturnType<typeof duquesneForecast>;
+  peakGridLoad: {
+    grossMw: number;
+    curtailedMw: number;
+    suppliedOnSiteMw: number;
+    drawMw: number;
+  };
+  siteCapacity: { headroomMw: number | null; shortfallMw: number | null };
+  utilityUpgradeCosts: ReturnType<typeof estimateUtilityUpgradeCosts>;
+  /** Combined load at Duquesne Light's modeled summer peak. */
+  summerPeakWithProjectMw: number;
   electricityShare: number;
   waterShare: number;
   /** Added residential price, in cents per kWh. */
@@ -108,9 +141,16 @@ export function coolingLabel(config: SimulatorInput): string {
   return `${coolingSystem(config.cooling).label}. Uses PUE ${config.pue.toFixed(2)} and site WUE ${config.siteWueLPerKwh.toFixed(2)} L/IT-kWh. ${matches ? `Approximate Figure 4.4 median readings for ${COOLING_SCALE_LABELS[PROFILE_COOLING_SCALE[config.profile]]}; not a site-specific prediction.` : "Custom PUE/WUE inputs; these are not the chart median pair."}`;
 }
 
-export const DEFAULT_SIMULATOR_INPUT: SimulatorInput = {
+export const DEFAULT_SIMULATOR_INPUT: SimulatorConfiguration = {
   profile: "sps",
+  openYear: DEFAULT_DUQUESNE_FORECAST_YEAR,
   facilityMegawatts: 25,
+  peakLoadPercent: 100,
+  dependableOnSiteMw: 0,
+  dependableCurtailmentMw: 0,
+  siteHeadroomScenario: "unknown",
+  siteHeadroomMw: null,
+  upgradeCosts: DEFAULT_UTILITY_UPGRADE_COSTS,
   pue: coolingMedian("sps", "water-cooled-chiller")!.pue,
   areaAcres: 15,
   cooling: "water-cooled-chiller",
@@ -136,14 +176,29 @@ export function applyDataCenterProfile(input: SimulatorInput, profile: DataCente
   return applyCoolingSystem({ ...input, profile }, cooling);
 }
 
-function normalize(input: SimulatorInput): SimulatorInput {
+function normalize(input: SimulatorInput): SimulatorConfiguration {
   const facilityMegawatts = clamp(input.facilityMegawatts, 0.5, 500);
+  const peakLoadPercent = input.peakLoadPercent ?? DEFAULT_SIMULATOR_INPUT.peakLoadPercent;
   const pue = clamp(input.pue, 1, 3);
   const cooling = coolingSystem(input.cooling).id;
   const siteWueLPerKwh = clamp(input.siteWueLPerKwh, 0, 5);
+  const { siteHeadroomMw, siteHeadroomScenario } = input;
   return {
     profile: isDataCenterProfileId(input.profile) ? input.profile : "sps",
+    openYear: duquesneForecast(input.openYear).year,
     facilityMegawatts,
+    peakLoadPercent: Number.isFinite(peakLoadPercent)
+      ? clamp(peakLoadPercent, 0, 100)
+      : DEFAULT_SIMULATOR_INPUT.peakLoadPercent,
+    dependableOnSiteMw: clamp(input.dependableOnSiteMw ?? 0, 0, 500),
+    dependableCurtailmentMw: clamp(input.dependableCurtailmentMw ?? 0, 0, 500),
+    siteHeadroomScenario: siteHeadroomScenario && Object.hasOwn(SITE_HEADROOM_SCENARIOS, siteHeadroomScenario)
+      ? siteHeadroomScenario
+      : "unknown",
+    siteHeadroomMw: typeof siteHeadroomMw === "number" && Number.isFinite(siteHeadroomMw) && siteHeadroomMw >= 0
+      ? siteHeadroomMw
+      : null,
+    upgradeCosts: normalizeUtilityUpgradeCosts(input.upgradeCosts),
     pue,
     areaAcres: clamp(input.areaAcres, 0.5, 500),
     cooling,
@@ -155,6 +210,16 @@ function normalize(input: SimulatorInput): SimulatorInput {
     backupFraction: clamp(input.backupFraction, 0, 1),
     releaseMeters: clamp(input.releaseMeters, 2, 80),
   };
+}
+
+function getSiteHeadroomMw(config: SimulatorConfiguration, peakGridDrawMw: number): number | null {
+  switch (config.siteHeadroomScenario) {
+    case "study": return config.siteHeadroomMw;
+    case "enough": return peakGridDrawMw;
+    case "partial": return peakGridDrawMw / 2;
+    case "none": return 0;
+    case "unknown": return null;
+  }
 }
 
 /** One estimate from the construction parameters. */
@@ -172,7 +237,18 @@ export function simulateDataCenter(input: SimulatorInput): SimulatorImpact {
   const backupMw = config.facilityMegawatts * config.backupFraction;
   const plume = backupPlume(backupMw, receiver, config.releaseMeters);
   const averageMegawatts = config.facilityMegawatts * (config.hoursPerYear / HOURS_PER_YEAR);
-  const electricityShare = averageMegawatts / DUQUESNE_SUMMER_PEAK_MW;
+  const electricityBaseline = duquesneForecast(config.openYear);
+  const grossPeakMw = config.facilityMegawatts * (config.peakLoadPercent / 100);
+  const curtailedMw = Math.min(grossPeakMw, config.dependableCurtailmentMw);
+  const remainingPeakMw = grossPeakMw - curtailedMw;
+  const suppliedOnSiteMw = Math.min(remainingPeakMw, config.dependableOnSiteMw);
+  const peakGridDrawMw = remainingPeakMw - suppliedOnSiteMw;
+  const headroomMw = getSiteHeadroomMw(config, peakGridDrawMw);
+  const shortfallMw = headroomMw === null
+    ? (peakGridDrawMw === 0 ? 0 : null)
+    : Math.max(0, peakGridDrawMw - headroomMw);
+  const summerPeakWithProjectMw = electricityBaseline.peakMw + peakGridDrawMw;
+  const electricityShare = averageMegawatts / electricityBaseline.peakMw;
   const waterShare = gallonsPerDay / PWSA_GALLONS_PER_DAY;
   const electricityCentsPerKwh = PA_RESIDENTIAL_CENTS_PER_KWH * electricityShare;
   const waterDollarsPerThousandGallons = PWSA_DOLLARS_PER_THOUSAND_GALLONS * waterShare;
@@ -201,12 +277,17 @@ export function simulateDataCenter(input: SimulatorInput): SimulatorImpact {
     stacks: plume.stacks,
     effectiveHeightMeters: plume.effectiveHeightMeters,
     averageMegawatts,
+    electricityBaseline,
+    peakGridLoad: { grossMw: grossPeakMw, curtailedMw, suppliedOnSiteMw, drawMw: peakGridDrawMw },
+    siteCapacity: { headroomMw, shortfallMw },
+    utilityUpgradeCosts: estimateUtilityUpgradeCosts(config.upgradeCosts),
+    summerPeakWithProjectMw,
     electricityShare,
     waterShare,
     electricityCentsPerKwh,
     waterDollarsPerThousandGallons,
     electricityAssumption:
-      "Illustrative increment: annual-average facility load ÷ Duquesne Light's historical summer peak × the EIA Pennsylvania price. The proportional price response is an app assumption, not a utility forecast.",
+      "Illustrative increment: annual-average facility load divided by the selected year's PJM summer peak, multiplied by the historical Pennsylvania price. This assumes a proportional price response.",
     waterAssumption:
       "Illustrative increment: annual-average cooling water ÷ Pittsburgh Water's average daily production × selected residential volumetric charges. The proportional price response is an app assumption, not a utility forecast.",
     areaNote: "Site area is the acreage entered for the yard and is not used in the other results.",

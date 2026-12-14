@@ -3,12 +3,15 @@
 import { useState, type ReactNode } from "react";
 import { SimulatorMethodology, SimulatorNoiseProcess, SimulatorNoiseReferences, SimulatorParameterGuide } from "@/components/simulator-methodology";
 import type { SimulatorMethodId } from "@/lib/simulator-methodology";
+import { DUQUESNE_FORECAST_TABLES_URL, DUQUESNE_SUMMER_FORECAST } from "@/lib/duquesne-forecast";
+import { DEFAULT_UTILITY_UPGRADE_COSTS, type UtilityUpgradeCostInputs } from "@/lib/utility-upgrade-cost";
 import { NO2_1H_UG_PER_M3 } from "@/lib/impact";
 import {
   applyDataCenterProfile,
   applyCoolingSystem,
   DEFAULT_SIMULATOR_INPUT,
   PA_RESIDENTIAL_CENTS_PER_KWH,
+  SITE_HEADROOM_SCENARIOS,
   WHO_OUTDOOR_ANNOYANCE_DBA,
   PWSA_DOLLARS_PER_THOUSAND_GALLONS,
   simulateDataCenter,
@@ -19,9 +22,16 @@ import {
 import { Button } from "@/components/ui/button";
 import { coolingMedian, coolingMedians, coolingSystem, COOLING_SCALE_LABELS, DATA_CENTER_PROFILES, GRID_WATER_L_PER_FACILITY_KWH, LBNL_REPORT_URL, PROFILE_COOLING_SCALE, type DataCenterProfileId } from "@/lib/lbnl-simulator";
 
-
 function centsPerKwh(value: number): string {
   return `${value.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 })}¢ / kWh`;
+}
+
+function megawatts(value: number): string {
+  return `${value.toLocaleString("en-US", { maximumFractionDigits: 2 })} MW`;
+}
+
+function dollarsPerYear(value: number): string {
+  return `${value.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 })} / year`;
 }
 
 function dollarsPerThousandGallons(value: number): string {
@@ -62,7 +72,7 @@ export function SimulatorPanel() {
         <header>
           <h2 className="text-xl font-medium text-foreground">Data center simulator</h2>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            Set the design inputs, then click Run estimate to display every impact, calculation, and reference.
+            Set the design inputs for a hypothetical data center, then click Run estimate.
           </p>
         </header>
         <div className="flex flex-wrap gap-2" role="group" aria-label="Data center categories">
@@ -109,6 +119,20 @@ export function SimulatorPanel() {
             document.getElementById("simulator-results")?.scrollIntoView({ block: "start" });
           }}
         >
+          <fieldset className="space-y-3 border border-border px-3 py-3 text-sm">
+            <legend className="px-1 font-medium text-foreground">Duquesne Light grid forecast</legend>
+            <label className="block space-y-1">
+              <span className="block">Expected opening year</span>
+              <select
+                className="h-8 w-full border border-border bg-black px-2 text-foreground"
+                value={draft.openYear ?? DEFAULT_SIMULATOR_INPUT.openYear}
+                onChange={(event) => update({ openYear: Number(event.target.value) })}
+              >
+                {DUQUESNE_SUMMER_FORECAST.map(({ year }) => <option key={year} value={year}>{year}</option>)}
+              </select>
+            </label>
+            <a href={DUQUESNE_FORECAST_TABLES_URL} target="_blank" rel="noreferrer" className="text-primary underline">PJM 2026 forecast tables</a>
+          </fieldset>
           <Field
             label="Electricity usage"
             component="Utility service"
@@ -124,6 +148,86 @@ export function SimulatorPanel() {
               onChange={(facilityMegawatts) => update({ facilityMegawatts })}
             />
           </Field>
+          <fieldset className="space-y-3 border border-border px-3 py-3 text-sm">
+            <legend className="px-1 font-medium text-foreground">Grid peak-hour electricity draw</legend>
+            <label className="block space-y-1">
+              <span className="block font-medium">Facility load during the grid peak</span>
+              <NumberControl
+                label="Facility load during the grid peak"
+                value={draft.peakLoadPercent ?? DEFAULT_SIMULATOR_INPUT.peakLoadPercent}
+                min={0}
+                max={100}
+                step="any"
+                suffix="%"
+                onChange={(peakLoadPercent) => update({ peakLoadPercent })}
+              />
+              <span className="block text-xs leading-5 text-muted-foreground">Share of operating facility MW before curtailment or on-site power. Use 100% if you lack a peak-hour schedule.</span>
+            </label>
+            <label className="block space-y-1">
+              <span className="block font-medium">Dependable curtailment</span>
+              <NumberControl
+                label="Dependable curtailment"
+                value={draft.dependableCurtailmentMw ?? DEFAULT_SIMULATOR_INPUT.dependableCurtailmentMw}
+                min={0}
+                max={500}
+                step="any"
+                suffix="MW"
+                onChange={(dependableCurtailmentMw) => update({ dependableCurtailmentMw })}
+              />
+              <span className="block text-xs leading-5 text-muted-foreground">Load the facility can reliably pause or shift for the full peak event. Count switching to on-site power in the next field.</span>
+            </label>
+            <label className="block space-y-1">
+              <span className="block font-medium">Dependable on-site power</span>
+              <NumberControl
+                label="Dependable on-site power"
+                value={draft.dependableOnSiteMw ?? DEFAULT_SIMULATOR_INPUT.dependableOnSiteMw}
+                min={0}
+                max={500}
+                step="any"
+                suffix="MW"
+                onChange={(dependableOnSiteMw) => update({ dependableOnSiteMw })}
+              />
+              <span className="block text-xs leading-5 text-muted-foreground">Power the utility could count on to serve the facility for the full event. Leave either reduction at 0 MW if unverified.</span>
+            </label>
+          </fieldset>
+          <fieldset className="space-y-3 border border-border px-3 py-3 text-sm">
+            <legend className="px-1 font-medium text-foreground">Site connection capacity</legend>
+            <label className="block space-y-1">
+              <span className="block font-medium">Spare capacity at the connection point</span>
+              <select
+                className="h-8 w-full border border-border bg-black px-2 text-foreground"
+                value={draft.siteHeadroomScenario ?? DEFAULT_SIMULATOR_INPUT.siteHeadroomScenario}
+                onChange={(event) => update({ siteHeadroomScenario: event.target.value as keyof typeof SITE_HEADROOM_SCENARIOS })}
+              >
+                {Object.entries(SITE_HEADROOM_SCENARIOS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </select>
+            </label>
+            {draft.siteHeadroomScenario === "study" && (
+              <label className="block space-y-1">
+                <span className="block font-medium">Available site headroom (MW)</span>
+                <input
+                  className="h-8 w-full border border-border bg-black px-2 text-foreground"
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={draft.siteHeadroomMw ?? ""}
+                  onChange={(event) => {
+                    const value = event.currentTarget.valueAsNumber;
+                    update({ siteHeadroomMw: Number.isFinite(value) ? value : null });
+                  }}
+                />
+                <span className="block text-xs leading-5 text-muted-foreground">Use spare MW the connection can deliver during the summer peak in the selected year. A utility study is the preferred source.</span>
+              </label>
+            )}
+            <p className="text-xs leading-5 text-muted-foreground">Use an assumption to test a hypothetical site. The Duquesne Light forecast measures demand across the zone. Site headroom is the extra power the connection can deliver.</p>
+          </fieldset>
+          <UtilityUpgradeCostFields
+            inputs={draft.upgradeCosts ?? DEFAULT_UTILITY_UPGRADE_COSTS}
+            onChange={(patch) => setDraft((current) => ({
+              ...current,
+              upgradeCosts: { ...(current.upgradeCosts ?? DEFAULT_UTILITY_UPGRADE_COSTS), ...patch },
+            }))}
+          />
           <Field
             label="Power usage effectiveness"
             component="Electrical plant"
@@ -295,6 +399,13 @@ function NoiseResult({ impact }: { impact: SimulatorImpact }) {
 
 function Results({ impact }: { impact: SimulatorImpact }) {
   const c = impact.configuration;
+  const { peakGridLoad, siteCapacity } = impact;
+  const { headroomMw, shortfallMw } = siteCapacity;
+  const siteCapacityNote = shortfallMw === null
+    ? `Headroom is unknown. For a grid draw of ${megawatts(peakGridLoad.drawMw)}, the possible shortfall is 0 to ${megawatts(peakGridLoad.drawMw)}.`
+    : shortfallMw > 0
+      ? "The modeled draw exceeds site headroom. A utility study can determine which upgrades or operating limits would be needed."
+      : "The modeled draw leaves no shortfall during this peak hour. Connection approval requires a utility review.";
   return (
     <>
       <h2 className="text-lg font-medium text-foreground">Results and calculation references</h2>
@@ -309,6 +420,34 @@ function Results({ impact }: { impact: SimulatorImpact }) {
         method="energy"
         impact={impact}
       />
+      <Metric
+        title="Electricity draw during the grid peak"
+        resultLabel="Facility grid draw"
+        value={megawatts(peakGridLoad.drawMw)}
+        decision={megawatts(impact.electricityBaseline.peakMw)}
+        referenceLabel={`${c.openYear} Duquesne Light summer peak baseline`}
+        note={`${megawatts(peakGridLoad.grossMw)} of facility demand − ${megawatts(peakGridLoad.curtailedMw)} curtailed − ${megawatts(peakGridLoad.suppliedOnSiteMw)} supplied on site = ${megawatts(peakGridLoad.drawMw)} drawn from the grid.`}
+        method="gridPeak"
+        impact={impact}
+      >
+        <dl className="mt-2 text-sm">
+          <dt className="text-muted-foreground">Zone load at that peak with the hypothetical facility</dt>
+          <dd>{megawatts(impact.summerPeakWithProjectMw)}</dd>
+        </dl>
+      </Metric>
+      <Metric
+        title="Site capacity shortfall"
+        resultLabel="Capacity shortfall at peak"
+        value={shortfallMw === null ? "Unknown" : megawatts(shortfallMw)}
+        decision={headroomMw === null ? "Unknown" : megawatts(headroomMw)}
+        referenceLabel="Spare capacity used"
+        note={siteCapacityNote}
+        method="siteCapacity"
+        impact={impact}
+      >
+        <p className="mt-2 text-sm text-muted-foreground">{SITE_HEADROOM_SCENARIOS[c.siteHeadroomScenario]} · {megawatts(peakGridLoad.drawMw)} peak-hour grid draw</p>
+      </Metric>
+      <UtilityUpgradeCostResult impact={impact} />
       <Metric
         title="Direct on-site water consumption"
         value={`${(impact.directWaterLitersPerYear / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 })} million L/yr`}
@@ -341,8 +480,8 @@ function Results({ impact }: { impact: SimulatorImpact }) {
       <Metric
         title="Illustrative electricity price increment"
         value={`+${centsPerKwh(impact.electricityCentsPerKwh)}`}
-        decision={`${PA_RESIDENTIAL_CENTS_PER_KWH.toFixed(2)}¢ / kWh`}
-        referenceLabel="PA residential baseline, 2025"
+        decision={centsPerKwh(PA_RESIDENTIAL_CENTS_PER_KWH)}
+        referenceLabel="2025 Pennsylvania residential rate"
         note={impact.electricityAssumption}
         method="electricityPrice"
         impact={impact}
@@ -357,6 +496,91 @@ function Results({ impact }: { impact: SimulatorImpact }) {
         impact={impact}
       />
     </>
+  );
+}
+
+function UtilityUpgradeCostFields({ inputs, onChange }: {
+  inputs: UtilityUpgradeCostInputs;
+  onChange: (patch: Partial<UtilityUpgradeCostInputs>) => void;
+}) {
+  function control(key: keyof UtilityUpgradeCostInputs, label: string, constraints?: { min?: number; max?: number; step?: number }) {
+    return (
+      <label className="block space-y-1">
+        <span className="block font-medium">{label}</span>
+        <input
+          className="h-8 w-full border border-border bg-black px-2 text-foreground"
+          type="number"
+          min={constraints?.min ?? 0}
+          max={constraints?.max}
+          step={constraints?.step ?? "any"}
+          value={inputs[key] ?? ""}
+          onChange={(event) => {
+            const value = event.currentTarget.valueAsNumber;
+            onChange({ [key]: Number.isFinite(value) ? value : key === "capitalCost" ? null : 0 });
+          }}
+        />
+      </label>
+    );
+  }
+
+  return (
+    <fieldset className="space-y-3 border border-border px-3 py-3 text-sm">
+      <legend className="px-1 font-medium text-foreground">Utility upgrade costs and developer payments</legend>
+      <p className="text-xs leading-5 text-muted-foreground">Use costs from a utility study or enter a scenario. Leave the cost blank if unknown. Enter 0 for a scenario with no capital upgrades.</p>
+      {control("capitalCost", "Estimated one-time upgrade cost ($)")}
+      {control("upfrontContribution", "Developer payment upfront ($)")}
+      {control("annualUpgradePayment", "Other developer payments toward upgrades ($/year)")}
+      <details>
+        <summary className="cursor-pointer text-primary">Financing and other annual costs</summary>
+        <div className="mt-2 space-y-3">
+          {control("recoveryYears", "Cost recovery period (years)", { min: 1, step: 1 })}
+          {control("financeRatePercent", "Annual financing rate (%)", { max: 100 })}
+          {control("annualOperatingCost", "Additional annual utility costs ($/year)")}
+          {control("annualSharedGridContribution", "Separate contribution to existing grid costs ($/year)")}
+          <p className="text-xs leading-5 text-muted-foreground">Use the amounts expected in the modeled year. Enter a payment only once, under the cost it covers.</p>
+        </div>
+      </details>
+      <details>
+        <summary className="cursor-pointer text-primary">Demand charges and ramp-up</summary>
+        <div className="mt-2 space-y-3">
+          {control("contractedDemandMw", "Contracted demand (MW)")}
+          {control("monthlyPeakDemandMw", "Estimated billing peak in each charged month (MW)")}
+          {control("minimumBillingPercent", "Minimum billing demand (% of contract)", { max: 100 })}
+          {control("upgradeChargePerKwMonth", "Demand charge allocated to these upgrades ($/kW-month)")}
+          {control("monthsBilled", "Months this charge applies in the modeled year", { max: 12, step: 1 })}
+          <p className="text-xs leading-5 text-muted-foreground">Use the portion of the demand charge allocated to these upgrades. For a delayed opening, use 0 MW for billing peak if the site draws no power and enter the months the contract still charges.</p>
+        </div>
+      </details>
+    </fieldset>
+  );
+}
+
+function UtilityUpgradeCostResult({ impact }: { impact: SimulatorImpact }) {
+  const { annualCosts, annualDemandPayment } = impact.utilityUpgradeCosts;
+  return (
+    <Metric
+      title="Annual utility cost after developer payments"
+      resultLabel="Net annual cost before customer allocation"
+      value={annualCosts === null ? "Unknown" : dollarsPerYear(annualCosts.annualNetCost)}
+      decision={annualCosts === null ? "Unknown" : dollarsPerYear(annualCosts.annualCost)}
+      referenceLabel="Annual cost after upfront funding"
+      note={annualCosts === null
+        ? "Enter a one-time upgrade cost to calculate the annual balance."
+        : "A positive balance is cost left to recover. A negative balance is a contribution toward shared grid costs under the entered assumptions."}
+      method="upgradeCosts"
+      impact={impact}
+    >
+      <dl className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
+        <div>
+          <dt className="text-muted-foreground">Demand charges toward upgrades</dt>
+          <dd>{dollarsPerYear(annualDemandPayment)}</dd>
+        </div>
+        {annualCosts && <div>
+          <dt className="text-muted-foreground">Upgrade cost left to recover</dt>
+          <dd>{dollarsPerYear(annualCosts.annualUpgradeCostRemaining)}</dd>
+        </div>}
+      </dl>
+    </Metric>
   );
 }
 
@@ -426,6 +650,7 @@ function Metric({
   note,
   method,
   impact,
+  children,
 }: {
   title: string;
   resultLabel?: string;
@@ -435,6 +660,7 @@ function Metric({
   note: string;
   method: SimulatorMethodId;
   impact: SimulatorImpact;
+  children?: ReactNode;
 }) {
   return (
     <section className="border border-border px-3 py-3">
@@ -449,6 +675,7 @@ function Metric({
           <p className="mt-1 text-sm leading-6 text-foreground">{decision}</p>
         </div>
       </div>
+      {children}
       <p className="mt-2 text-sm leading-6 text-muted-foreground">{note}</p>
       <SimulatorMethodology id={method} impact={impact} />
     </section>
